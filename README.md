@@ -1,0 +1,66 @@
+# CheckMyIP
+
+A Telnet, SSH, and HTTP service that returns the connecting client's public IP address as JSON.
+
+## Use the public service
+
+```sh
+telnet telnetmyip.com
+ssh sshmyip.com
+curl telnetmyip.com
+```
+
+The SSH service allows unauthenticated sessions. If your SSH client requires a username, any username is accepted. To select an address family, use `ipv4.telnetmyip.com` or `ipv6.telnetmyip.com`.
+
+HTTP responses include `ip`, `family`, `port`, `protocol`, `hostname`, `request`, and `version` fields. When deployed behind a trusted proxy, the first address in `X-Forwarded-For` is used.
+
+Prometheus metrics are available at `/metrics` on a separate listener, enabled by default on TCP port 9090. Set `CHECKMYIP_METRICS_PORT` or use `-metrics-port` to change the port. Disable the listener with `CHECKMYIP_METRICS_ENABLED=false` or `-metrics-enabled=false`; `-metrics-addr` can bind it to a specific interface. Metrics include `checkmyip_requests_total` by protocol, `checkmyip_requests_by_ip_total` by client IP, and `checkmyip_requests_by_ip_protocol_total` by both. The service also continues to write each lookup to its daily log; Prometheus scrapes and stores the cumulative counters. IP labels create one time series per observed IP, so account for that cardinality in your Prometheus retention and capacity settings.
+
+The Go client is available from the `client` package:
+
+```go
+lookup := client.NewClient()
+result, err := lookup.Get()
+if err != nil {
+  log.Fatal(err)
+}
+fmt.Println(result.IP)
+```
+
+Import `github.com/luisbandalap/checkmyip/client` and `fmt` to use the example.
+
+## Build and run
+
+Requires Go 1.26 or later.
+
+```sh
+go build -o checkmyip ./cmd/checkmyip
+./checkmyip
+```
+
+By default the service listens on TCP ports 22 (SSH), 23 (Telnet), and 80 (HTTP). Set `CHECKMYIP_SSH_PORT`, `CHECKMYIP_TELNET_PORT`, or `CHECKMYIP_HTTP_PORT` to configure ports through the environment, or use the corresponding command-line flags:
+
+```sh
+./checkmyip -ssh-port 2222 -telnet-port 2323 -http-port 8080
+```
+
+Command-line port flags override environment values. Use `-ssh-addr`, `-telnet-addr`, or `-http-addr` to bind a listener to a specific interface and port; these address flags take precedence over the port settings.
+
+The server creates an RSA SSH host key at `id_rsa` and writes daily logs under `logs/` in its working directory. Keep both persistent and writable when running as a service.
+
+## Docker
+
+```sh
+docker build -t checkmyip .
+docker run --rm -p 22:22 -p 23:23 -p 80:80 -p 9090:9090 \
+  -v checkmyip-data:/opt/checkmyip/data checkmyip
+```
+
+## Development
+
+```sh
+go test ./...
+go vet ./...
+```
+
+Contributions and issue reports are welcome at [GitHub](https://github.com/luisbandalap/checkmyip).
