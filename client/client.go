@@ -19,7 +19,7 @@ type Response struct {
 	Hostname  string `json:"hostname"`
 	RequestID string `json:"request"`
 	Version   string `json:"version"`
-	Forked    string `json:"forked-from"`
+	Website   string `json:"website"`
 }
 
 type Client struct {

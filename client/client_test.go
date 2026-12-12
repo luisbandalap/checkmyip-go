@@ -31,7 +31,7 @@ func TestGet(t *testing.T) {
 			return
 		}
 		defer conn.Close()
-		_, _ = fmt.Fprintln(conn, `{"ip":"203.0.113.10","family":"ipv4","protocol":"telnet"}`)
+		_, _ = fmt.Fprintln(conn, `{"ip":"203.0.113.10","family":"ipv4","protocol":"telnet","website":"https://github.com/luisbandalap/checkmyip"}`)
 	}()
 
 	address := listener.Addr().(*net.TCPAddr)
@@ -45,7 +45,7 @@ func TestGet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if response.IP != "203.0.113.10" || response.Family != "ipv4" || response.Protocol != "telnet" {
+	if response.IP != "203.0.113.10" || response.Family != "ipv4" || response.Protocol != "telnet" || response.Website != "https://github.com/luisbandalap/checkmyip" {
 		t.Errorf("Get() = %#v", response)
 	}
 }
