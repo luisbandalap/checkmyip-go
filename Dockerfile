@@ -7,9 +7,9 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /checkmyip ./cmd/checkmyip
 
-FROM gcr.io/distroless/static-debian12:latest
+FROM gcr.io/distroless/static-debian13:latest
 
-EXPOSE 22/tcp 23/tcp 80/tcp 9090/tcp
+EXPOSE 2222/tcp 2323/tcp 8080/tcp 9090/tcp
 
 VOLUME ["/opt/checkmyip/data"]
 

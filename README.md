@@ -40,10 +40,10 @@ go build -o checkmyip ./cmd/checkmyip
 ./checkmyip
 ```
 
-By default the service listens on TCP ports 22 (SSH), 23 (Telnet), and 80 (HTTP). Set `CHECKMYIP_SSH_PORT`, `CHECKMYIP_TELNET_PORT`, or `CHECKMYIP_HTTP_PORT` to configure ports through the environment, or use the corresponding command-line flags:
+By default the service listens on TCP ports 2222 (SSH), 2323 (Telnet), and 8080 (HTTP). Set `CHECKMYIP_SSH_PORT`, `CHECKMYIP_TELNET_PORT`, or `CHECKMYIP_HTTP_PORT` to configure ports through the environment, or use the corresponding command-line flags:
 
 ```sh
-./checkmyip -ssh-port 2222 -telnet-port 2323 -http-port 8080
+./checkmyip -ssh-port 2223 -telnet-port 2324 -http-port 8081
 ```
 
 Command-line port flags override environment values. Use `-ssh-addr`, `-telnet-addr`, or `-http-addr` to bind a listener to a specific interface and port; these address flags take precedence over the port settings.
@@ -56,7 +56,7 @@ The server creates an RSA SSH host key at `id_rsa` and writes daily logs under `
 
 ```sh
 docker build -t checkmyip .
-docker run --rm -p 22:22 -p 23:23 -p 80:80 -p 9090:9090 \
+docker run --rm -p 2222:2222 -p 2323:2323 -p 8080:8080 -p 9090:9090 \
   -v checkmyip-data:/opt/checkmyip/data checkmyip
 ```
 
@@ -68,5 +68,7 @@ The runtime image is distroless and does not include a shell. The data volume st
 go test ./...
 go vet ./...
 ```
+
+The SonarQube workflow generates and imports Go test execution and coverage reports during analysis.
 
 Contributions and issue reports are welcome at [GitHub](https://github.com/luisbandalap/checkmyip).

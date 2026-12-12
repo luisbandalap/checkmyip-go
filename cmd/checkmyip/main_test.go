@@ -222,18 +222,41 @@ func TestNewRequestID(t *testing.T) {
 }
 
 func TestListenPortConfiguration(t *testing.T) {
-	t.Setenv("CHECKMYIP_HTTP_PORT", "8080")
-	if got := envOrDefault("CHECKMYIP_HTTP_PORT", "80"); got != "8080" {
-		t.Errorf("envOrDefault() = %q, want 8080", got)
+	t.Setenv("CHECKMYIP_HTTP_PORT", "18080")
+	if got := envOrDefault("CHECKMYIP_HTTP_PORT", "8080"); got != "18080" {
+		t.Errorf("envOrDefault() = %q, want 18080", got)
 	}
-	if got := envOrDefault("CHECKMYIP_TELNET_PORT", "23"); got != "23" {
-		t.Errorf("envOrDefault() = %q, want default 23", got)
+	t.Setenv("CHECKMYIP_TELNET_PORT", "")
+	if got := envOrDefault("CHECKMYIP_TELNET_PORT", "2323"); got != "2323" {
+		t.Errorf("envOrDefault() = %q, want default 2323", got)
 	}
 	if got := resolveListenAddress("", "2222"); got != ":2222" {
 		t.Errorf("resolveListenAddress() = %q, want :2222", got)
 	}
 	if got := resolveListenAddress("127.0.0.1:2200", "22"); got != "127.0.0.1:2200" {
 		t.Errorf("explicit bind address = %q, want 127.0.0.1:2200", got)
+	}
+}
+
+func TestDefaultListenPorts(t *testing.T) {
+	t.Setenv("CHECKMYIP_TEST_WEBSITE_SERVER", "1")
+	t.Setenv("CHECKMYIP_SSH_PORT", "")
+	t.Setenv("CHECKMYIP_TELNET_PORT", "")
+	t.Setenv("CHECKMYIP_HTTP_PORT", "")
+	t.Setenv("CHECKMYIP_METRICS_ENABLED", "")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestWebsiteServerProcess$", "--", "-help")
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("server help: %v\n%s", err, output)
+	}
+	for _, description := range []string{
+		`SSH listen port (default "2222")`,
+		`Telnet listen port (default "2323")`,
+		`HTTP listen port (default "8080")`,
+	} {
+		if !strings.Contains(string(output), description) {
+			t.Errorf("server help missing %q:\n%s", description, output)
+		}
 	}
 }
 

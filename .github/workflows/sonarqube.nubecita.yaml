@@ -1,0 +1,71 @@
+name: CodeQuality
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "Branch to analyze"
+        required: true
+        default: "main"
+  push:
+    branches:
+      - "main"
+      - "release/**"
+      - "bugfix/**"
+      - "feat/**"
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Test, vet, and build
+        run: |
+          go test ./...
+          go vet ./...
+          go build ./...
+
+  build:
+    name: Sonarqube Analysis
+    runs-on: ubuntu-latest
+    needs: validate
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # Shallow clones should be disabled for a better relevancy of analysis
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Generate test and coverage reports
+        shell: bash
+        run: go test -json -coverprofile=coverage.out ./... | tee test-report.out
+      - uses: https://github.com/sonarsource/sonarqube-scan-action@v8.4.0
+        with:
+          args: >
+            -Dsonar.verbose=true
+            -Dsonar.projectName=${{ github.event.repository.name }}
+            -Dsonar.projectVersion=${{ github.sha }}
+            -Dsonar.projectKey=${{ github.repository_owner }}_${{ github.event.repository.name }}_AYbIXPimQWGv1I4KDB1c
+            -Dsonar.sources=.
+            -Dsonar.tests=.
+            -Dsonar.test.inclusions=**/*_test.go
+            -Dsonar.go.tests.reportPaths=test-report.out
+            -Dsonar.go.coverage.reportPaths=coverage.out
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+      # If you wish to fail your job when the Quality Gate is red, uncomment the
+      # following lines. This would typically be used to fail a deployment.
+      # - uses: https://github.com/sonarsource/sonarqube-quality-gate-action@v1.0.0
+      #   timeout-minutes: 5
+      #   env:
+      #     SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}

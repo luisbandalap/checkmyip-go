@@ -58,9 +58,9 @@ func main() {
 		fmt.Fprintf(os.Stderr, "invalid metrics configuration: %v\n", err)
 		os.Exit(2)
 	}
-	sshPort := flag.String("ssh-port", envOrDefault("CHECKMYIP_SSH_PORT", "22"), "SSH listen port")
-	telnetPort := flag.String("telnet-port", envOrDefault("CHECKMYIP_TELNET_PORT", "23"), "Telnet listen port")
-	httpPort := flag.String("http-port", envOrDefault("CHECKMYIP_HTTP_PORT", "80"), "HTTP listen port")
+	sshPort := flag.String("ssh-port", envOrDefault("CHECKMYIP_SSH_PORT", "2222"), "SSH listen port")
+	telnetPort := flag.String("telnet-port", envOrDefault("CHECKMYIP_TELNET_PORT", "2323"), "Telnet listen port")
+	httpPort := flag.String("http-port", envOrDefault("CHECKMYIP_HTTP_PORT", "8080"), "HTTP listen port")
 	metricsPort := flag.String("metrics-port", envOrDefault("CHECKMYIP_METRICS_PORT", "9090"), "Prometheus metrics listen port")
 	metricsEnabled := flag.Bool("metrics-enabled", metricsEnabledDefault, "Enable the Prometheus metrics listener")
 	sshAddr := flag.String("ssh-addr", "", "SSH bind address; overrides -ssh-port")
