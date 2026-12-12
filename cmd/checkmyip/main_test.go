@@ -1,15 +1,103 @@
 package main
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
+	"flag"
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"golang.org/x/crypto/ssh"
 )
+
+func TestSSHKeyExchange(t *testing.T) {
+	t.Chdir(t.TempDir())
+	hostKey, err := loadHostKey("id_rsa")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name         string
+		keyExchanges []string
+		want         string
+	}{
+		{name: "default client", want: ssh.KeyExchangeMLKEM768X25519},
+		{name: "post-quantum only", keyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}, want: ssh.KeyExchangeMLKEM768X25519},
+		{name: "classical fallback", keyExchanges: []string{ssh.KeyExchangeCurve25519}, want: ssh.KeyExchangeCurve25519},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+					return
+				}
+				handleSSH(conn, hostKey)
+			}()
+			defer func() {
+				_ = listener.Close()
+				<-done
+			}()
+
+			client, err := ssh.Dial("tcp", listener.Addr().String(), &ssh.ClientConfig{
+				Config:          ssh.Config{KeyExchanges: test.keyExchanges},
+				User:            "test",
+				HostKeyCallback: ssh.FixedHostKey(hostKey.PublicKey()),
+				Timeout:         10 * time.Second,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			metadata, ok := client.Conn.(ssh.AlgorithmsConnMetadata)
+			if !ok {
+				t.Fatal("SSH client does not expose negotiated algorithms")
+			}
+			if got := metadata.Algorithms().KeyExchange; got != test.want {
+				t.Errorf("negotiated key exchange = %q, want %q", got, test.want)
+			}
+			session, err := client.NewSession()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+			output, err := session.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := session.Shell(); err != nil {
+				t.Fatal(err)
+			}
+			var info response
+			if err := json.NewDecoder(output).Decode(&info); err != nil {
+				t.Fatal(err)
+			}
+			if info.IP != "127.0.0.1" || info.Protocol != "ssh" {
+				t.Errorf("SSH response = %+v", info)
+			}
+		})
+	}
+}
 
 func TestIPFamily(t *testing.T) {
 	tests := []struct {
@@ -41,7 +129,7 @@ func TestMarshalResponse(t *testing.T) {
 		Hostname:  "client.example",
 		RequestID: "request-id",
 		Version:   version,
-		Forked:    "https://github.com/packetsar/checkmyip",
+		Website:   "https://github.com/luisbandalap/checkmyip",
 	}
 
 	var decoded map[string]string
@@ -51,8 +139,78 @@ func TestMarshalResponse(t *testing.T) {
 	if decoded["ip"] != info.IP || decoded["protocol"] != info.Protocol || decoded["version"] != version {
 		t.Errorf("response fields = %#v", decoded)
 	}
-	if !strings.Contains(marshalResponse(info), "forked-from") {
-		t.Error("response is missing the forked-from field")
+	if decoded["website"] != info.Website {
+		t.Errorf("website = %q, want %q", decoded["website"], info.Website)
+	}
+}
+
+func TestWebsiteServerProcess(t *testing.T) {
+	if os.Getenv("CHECKMYIP_TEST_WEBSITE_SERVER") != "1" {
+		return
+	}
+	os.Args = append([]string{os.Args[0]}, flag.Args()...)
+	flag.CommandLine = flag.NewFlagSet(os.Args[0], flag.ExitOnError)
+	main()
+}
+
+func TestWebsiteConfiguration(t *testing.T) {
+	tests := []struct {
+		name string
+		env  string
+		args []string
+		want string
+	}{
+		{name: "default", want: "https://github.com/luisbandalap/checkmyip"},
+		{name: "environment", env: "https://env.example", want: "https://env.example"},
+		{name: "flag overrides environment", env: "https://env.example", args: []string{"-response-website-url=https://flag.example"}, want: "https://flag.example"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("RESPONSE_WEBSITE_URL", test.env)
+			t.Setenv("CHECKMYIP_TEST_WEBSITE_SERVER", "1")
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			args := []string{"-test.run=^TestWebsiteServerProcess$", "--", "-ssh-addr=127.0.0.1:0", "-telnet-addr=127.0.0.1:0", "-http-addr=127.0.0.1:0", "-metrics-enabled=false"}
+			cmd := exec.CommandContext(ctx, os.Args[0], append(args, test.args...)...)
+			cmd.Dir = t.TempDir()
+			stdout, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd.Stderr = os.Stderr
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+			}()
+
+			var address string
+			scanner := bufio.NewScanner(stdout)
+			for scanner.Scan() {
+				if _, value, ok := strings.Cut(scanner.Text(), "Listening for http on "); ok {
+					address = value
+					break
+				}
+			}
+			if address == "" {
+				t.Fatalf("HTTP listener not started: %v", scanner.Err())
+			}
+			client := &http.Client{Timeout: 5 * time.Second}
+			resp, err := client.Get("http://" + address)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			var info response
+			if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+				t.Fatal(err)
+			}
+			if info.Website != test.want {
+				t.Errorf("website = %q, want %q", info.Website, test.want)
+			}
+		})
 	}
 }
 

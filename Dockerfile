@@ -7,7 +7,7 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /checkmyip ./cmd/checkmyip
 
-FROM docker.io/alpine:latest
+FROM gcr.io/distroless/static-debian12:latest
 
 EXPOSE 22/tcp 23/tcp 80/tcp 9090/tcp
 
@@ -15,8 +15,5 @@ VOLUME ["/opt/checkmyip/data"]
 
 WORKDIR /opt/checkmyip/data
 COPY --from=build /checkmyip /usr/local/bin/checkmyip
-RUN apk add --no-cache ca-certificates tini
 
-ENTRYPOINT ["/sbin/tini", "-s", "--"]
-
-CMD ["/usr/local/bin/checkmyip"]
+ENTRYPOINT ["/usr/local/bin/checkmyip"]

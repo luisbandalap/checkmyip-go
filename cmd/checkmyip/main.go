@@ -26,6 +26,8 @@ import (
 
 const version = "v1.4.1"
 
+const defaultWebsiteURL = "https://github.com/luisbandalap/checkmyip"
+
 type response struct {
 	Comment   string `json:"comment"`
 	Family    string `json:"family"`
@@ -35,7 +37,7 @@ type response struct {
 	Hostname  string `json:"hostname"`
 	RequestID string `json:"request"`
 	Version   string `json:"version"`
-	Forked    string `json:"forked-from"`
+	Website   string `json:"website"`
 }
 
 type listenerConfig struct {
@@ -45,7 +47,10 @@ type listenerConfig struct {
 	httpHandler http.Handler
 }
 
-var logMu sync.Mutex
+var (
+	logMu      sync.Mutex
+	websiteURL = defaultWebsiteURL
+)
 
 func main() {
 	metricsEnabledDefault, err := envBoolOrDefault("CHECKMYIP_METRICS_ENABLED", true)
@@ -62,8 +67,10 @@ func main() {
 	telnetAddr := flag.String("telnet-addr", "", "Telnet bind address; overrides -telnet-port")
 	httpAddr := flag.String("http-addr", "", "HTTP bind address; overrides -http-port")
 	metricsAddr := flag.String("metrics-addr", "", "Metrics bind address; overrides -metrics-port")
+	responseWebsiteURL := flag.String("response-website-url", envOrDefault("RESPONSE_WEBSITE_URL", defaultWebsiteURL), "Website URL included in JSON responses")
 	flag.Parse()
 	metrics.enabled = *metricsEnabled
+	websiteURL = *responseWebsiteURL
 
 	sshKey, err := loadHostKey("id_rsa")
 	if err != nil {
@@ -251,7 +258,7 @@ func requestInfo(conn net.Conn, protocol string) response {
 		Hostname:  reverseHostname(ip),
 		RequestID: requestID,
 		Version:   version,
-		Forked:    "https://github.com/packetsar/checkmyip",
+		Website:   websiteURL,
 	}
 }
 

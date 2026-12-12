@@ -12,7 +12,9 @@ curl telnetmyip.com
 
 The SSH service allows unauthenticated sessions. If your SSH client requires a username, any username is accepted. To select an address family, use `ipv4.telnetmyip.com` or `ipv6.telnetmyip.com`.
 
-HTTP responses include `ip`, `family`, `port`, `protocol`, `hostname`, `request`, and `version` fields. When deployed behind a trusted proxy, the first address in `X-Forwarded-For` is used.
+The SSH endpoint supports hybrid post-quantum key exchange using `mlkem768x25519-sha256` when the client supports and selects it. Classical key exchanges remain available for older clients. This protects the key exchange; the RSA host key still provides classical authentication. Telnet and HTTP are not encrypted.
+
+HTTP responses include `ip`, `family`, `port`, `protocol`, `hostname`, `request`, `version`, and `website` fields. When deployed behind a trusted proxy, the first address in `X-Forwarded-For` is used.
 
 Prometheus metrics are available at `/metrics` on a separate listener, enabled by default on TCP port 9090. Set `CHECKMYIP_METRICS_PORT` or use `-metrics-port` to change the port. Disable the listener with `CHECKMYIP_METRICS_ENABLED=false` or `-metrics-enabled=false`; `-metrics-addr` can bind it to a specific interface. Metrics include `checkmyip_requests_total` by protocol, `checkmyip_requests_by_ip_total` by client IP, and `checkmyip_requests_by_ip_protocol_total` by both. The service also continues to write each lookup to its daily log; Prometheus scrapes and stores the cumulative counters. IP labels create one time series per observed IP, so account for that cardinality in your Prometheus retention and capacity settings.
 
@@ -46,6 +48,8 @@ By default the service listens on TCP ports 22 (SSH), 23 (Telnet), and 80 (HTTP)
 
 Command-line port flags override environment values. Use `-ssh-addr`, `-telnet-addr`, or `-http-addr` to bind a listener to a specific interface and port; these address flags take precedence over the port settings.
 
+Set `RESPONSE_WEBSITE_URL` or use `-response-website-url` to configure the `website` field in JSON responses. The flag overrides the environment variable; the default is `https://github.com/luisbandalap/checkmyip`.
+
 The server creates an RSA SSH host key at `id_rsa` and writes daily logs under `logs/` in its working directory. Keep both persistent and writable when running as a service.
 
 ## Docker
@@ -55,6 +59,8 @@ docker build -t checkmyip .
 docker run --rm -p 22:22 -p 23:23 -p 80:80 -p 9090:9090 \
   -v checkmyip-data:/opt/checkmyip/data checkmyip
 ```
+
+The runtime image is distroless and does not include a shell. The data volume stores the SSH host key and logs.
 
 ## Development
 
