@@ -29,10 +29,12 @@ func TestSSHKeyExchange(t *testing.T) {
 		name         string
 		keyExchanges []string
 		want         string
+		pty          bool
 	}{
 		{name: "default client", want: ssh.KeyExchangeMLKEM768X25519},
 		{name: "post-quantum only", keyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}, want: ssh.KeyExchangeMLKEM768X25519},
 		{name: "classical fallback", keyExchanges: []string{ssh.KeyExchangeCurve25519}, want: ssh.KeyExchangeCurve25519},
+		{name: "terminal", want: ssh.KeyExchangeMLKEM768X25519, pty: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -81,6 +83,11 @@ func TestSSHKeyExchange(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer session.Close()
+			if test.pty {
+				if err := session.RequestPty("xterm", 24, 80, ssh.TerminalModes{}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			output, err := session.StdoutPipe()
 			if err != nil {
 				t.Fatal(err)
@@ -88,8 +95,22 @@ func TestSSHKeyExchange(t *testing.T) {
 			if err := session.Shell(); err != nil {
 				t.Fatal(err)
 			}
+			body, err := io.ReadAll(output)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := session.Wait(); err != nil {
+				t.Fatalf("SSH session failed: %v", err)
+			}
+			text := string(body)
+			if test.pty && (strings.Contains(strings.ReplaceAll(text, "\r\n", ""), "\n") || !strings.Contains(text, "\r\n")) {
+				t.Errorf("terminal output contains incorrect line endings: %q", text)
+			}
+			if !test.pty && strings.Contains(text, "\r") {
+				t.Errorf("non-terminal output contains carriage returns: %q", text)
+			}
 			var info response
-			if err := json.NewDecoder(output).Decode(&info); err != nil {
+			if err := json.Unmarshal(body, &info); err != nil {
 				t.Fatal(err)
 			}
 			if info.IP != "127.0.0.1" || info.Protocol != "ssh" {

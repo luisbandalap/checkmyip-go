@@ -221,13 +221,17 @@ func handleSSH(conn net.Conn, hostKey ssh.Signer) {
 		if err != nil {
 			continue
 		}
+		pty := false
 		for channelRequest := range channelRequests {
 			switch channelRequest.Type {
 			case "pty-req":
+				pty = true
 				_ = channelRequest.Reply(true, nil)
 			case "shell":
 				_ = channelRequest.Reply(true, nil)
-				writeJSON(channel, info)
+				if err := writeSSHResponse(channel, info, pty); err != nil {
+					logEvent("SSH response to %s (request: %s) failed: %v", info.IP, info.RequestID, err)
+				}
 				_ = channel.Close()
 				return
 			default:
@@ -235,6 +239,23 @@ func handleSSH(conn net.Conn, hostKey ssh.Signer) {
 			}
 		}
 	}
+}
+
+func writeSSHResponse(channel ssh.Channel, info response, pty bool) error {
+	body := marshalResponse(info) + "\n"
+	if pty {
+		body = strings.ReplaceAll(body, "\n", "\r\n")
+	}
+	if _, err := io.WriteString(channel, body); err != nil {
+		return fmt.Errorf("write response: %w", err)
+	}
+	if err := channel.CloseWrite(); err != nil {
+		return fmt.Errorf("send EOF: %w", err)
+	}
+	if _, err := channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0})); err != nil {
+		return fmt.Errorf("send exit status: %w", err)
+	}
+	return nil
 }
 
 func requestInfo(conn net.Conn, protocol string) response {
