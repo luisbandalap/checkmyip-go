@@ -14,7 +14,7 @@ The SSH service allows unauthenticated sessions. If your SSH client requires a u
 
 The SSH endpoint supports hybrid post-quantum key exchange using `mlkem768x25519-sha256` when the client supports and selects it. It offers RSA, Ed25519, ECDSA, ML-DSA, and hybrid ML-DSA-44/Ed25519 host keys; the client selects a mutually supported algorithm. Telnet and HTTP are not encrypted.
 
-HTTP responses include `ip`, `family`, `port`, `protocol`, `hostname`, `request`, `version`, and `website` fields. When deployed behind a trusted proxy, the first address in `X-Forwarded-For` is used.
+HTTP responses include `ip`, `family`, `port`, `protocol`, `hostname`, `request`, `version`, and `website` fields. When deployed behind a trusted proxy, the first valid client IP is taken from these headers in order: `X-Forwarded-For`, `Forwarded`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`, and `X-Client-IP`. Only trust these headers when the proxy overwrites or sanitizes them.
 
 Prometheus metrics are available at `/metrics` on a separate listener, enabled by default on TCP port 9090. Set `CHECKMYIP_METRICS_PORT` or use `-metrics-port` to change the port. Disable the listener with `CHECKMYIP_METRICS_ENABLED=false` or `-metrics-enabled=false`; `-metrics-addr` can bind it to a specific interface. Metrics include `checkmyip_requests_total` by protocol, `checkmyip_requests_by_ip_total` by client IP, and `checkmyip_requests_by_ip_protocol_total` by both. The service also continues to write each lookup to its daily log; Prometheus scrapes and stores the cumulative counters. IP labels create one time series per observed IP, so account for that cardinality in your Prometheus retention and capacity settings.
 

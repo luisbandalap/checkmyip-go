@@ -220,6 +220,95 @@ func TestIPFamily(t *testing.T) {
 	}
 }
 
+func TestHTTPForwardedClientIP(t *testing.T) {
+	serverConn, clientConn := net.Pipe()
+	defer clientConn.Close()
+	go handleHTTP(serverConn)
+
+	if _, err := io.WriteString(clientConn, "GET / HTTP/1.1\r\nHost: checkmyip\r\nX-Forwarded-For: 203.0.113.10, 172.20.0.1\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	httpResponse, err := http.ReadResponse(bufio.NewReader(clientConn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer httpResponse.Body.Close()
+
+	var info response
+	if err := json.NewDecoder(httpResponse.Body).Decode(&info); err != nil {
+		t.Fatal(err)
+	}
+	if info.IP != "203.0.113.10" {
+		t.Errorf("IP = %q, want forwarded client IP", info.IP)
+	}
+	if strings.Contains(info.Comment, "172.20.0.1") || !strings.Contains(info.Comment, info.IP) {
+		t.Errorf("comment = %q, want it to contain forwarded client IP %q and not proxy IP", info.Comment, info.IP)
+	}
+}
+
+func TestClientIPFromHeaders(t *testing.T) {
+	tests := []struct {
+		name    string
+		headers http.Header
+		want    string
+	}{
+		{
+			name:    "Forwarded",
+			headers: http.Header{"Forwarded": []string{`for=203.0.113.11;proto=https, for=172.20.0.1`}},
+			want:    "203.0.113.11",
+		},
+		{
+			name:    "Forwarded IPv6 with port",
+			headers: http.Header{"Forwarded": []string{`for="[2001:db8::1]:443";proto=https`}},
+			want:    "2001:db8::1",
+		},
+		{
+			name:    "X-Real-IP",
+			headers: http.Header{"X-Real-Ip": []string{"203.0.113.12"}},
+			want:    "203.0.113.12",
+		},
+		{
+			name:    "CF-Connecting-IP",
+			headers: http.Header{"Cf-Connecting-Ip": []string{"203.0.113.13"}},
+			want:    "203.0.113.13",
+		},
+		{
+			name:    "True-Client-IP",
+			headers: http.Header{"True-Client-Ip": []string{"203.0.113.14"}},
+			want:    "203.0.113.14",
+		},
+		{
+			name:    "X-Client-IP",
+			headers: http.Header{"X-Client-Ip": []string{"203.0.113.15"}},
+			want:    "203.0.113.15",
+		},
+		{
+			name: "X-Forwarded-For takes precedence",
+			headers: http.Header{
+				"X-Forwarded-For": []string{"203.0.113.10, 172.20.0.1"},
+				"X-Real-Ip":       []string{"203.0.113.12"},
+			},
+			want: "203.0.113.10",
+		},
+		{
+			name: "invalid header falls back",
+			headers: http.Header{
+				"Forwarded": []string{"for=unknown"},
+				"X-Real-Ip": []string{"203.0.113.12"},
+			},
+			want: "203.0.113.12",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := clientIPFromHeaders(test.headers); got == nil || got.String() != test.want {
+				t.Errorf("clientIPFromHeaders() = %v, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 func TestMarshalResponse(t *testing.T) {
 	info := response{
 		Comment:   "##     Your IP Address is 203.0.113.10 (12345)     ##",

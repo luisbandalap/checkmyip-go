@@ -189,18 +189,68 @@ func handleHTTP(conn net.Conn) {
 		return
 	}
 	info := requestInfo(conn, "http")
-	if forwarded := strings.TrimSpace(strings.Split(request.Header.Get("X-Forwarded-For"), ",")[0]); forwarded != "" {
-		if ip := net.ParseIP(forwarded); ip != nil {
-			info.IP = ip.String()
-			info.Family = ipFamily(ip)
-			info.Hostname = reverseHostname(info.IP)
-		}
+	if ip := clientIPFromHeaders(request.Header); ip != nil {
+		info.IP = ip.String()
+		info.Family = ipFamily(ip)
+		info.Hostname = reverseHostname(info.IP)
+		info.Comment = fmt.Sprintf("##     Your IP Address is %s (%s)     ##", info.IP, info.Port)
 	}
 	logRequest(info)
 	body := marshalResponse(info)
 	_, _ = fmt.Fprintf(conn,
 		"HTTP/1.1 200 OK\r\nContent-Length: %d\r\nContent-Type: application/json; charset=utf-8\r\nX-Request-ID: %s\r\nConnection: close\r\n\r\n%s\n",
 		len(body)+1, info.RequestID, body)
+}
+
+func clientIPFromHeaders(headers http.Header) net.IP {
+	headerNames := []string{
+		"X-Forwarded-For",
+		"Forwarded",
+		"X-Real-IP",
+		"CF-Connecting-IP",
+		"True-Client-IP",
+		"X-Client-IP",
+	}
+	for _, name := range headerNames {
+		value := strings.Join(headers.Values(name), ",")
+		if name == "Forwarded" {
+			value = forwardedFor(value)
+		} else {
+			value = strings.Split(value, ",")[0]
+		}
+		if ip := parseProxyIP(value); ip != nil {
+			return ip
+		}
+	}
+	return nil
+}
+
+func forwardedFor(value string) string {
+	first := strings.Split(value, ",")[0]
+	for _, parameter := range strings.Split(first, ";") {
+		name, value, ok := strings.Cut(parameter, "=")
+		if ok && strings.EqualFold(strings.TrimSpace(name), "for") {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+func parseProxyIP(value string) net.IP {
+	value = strings.TrimSpace(strings.Trim(value, `"`))
+	if ip := net.ParseIP(value); ip != nil {
+		return ip
+	}
+	if strings.HasPrefix(value, "[") {
+		if host, _, err := net.SplitHostPort(value); err == nil {
+			value = host
+		} else {
+			value = strings.Trim(value, "[]")
+		}
+	} else if host, _, err := net.SplitHostPort(value); err == nil {
+		value = host
+	}
+	return net.ParseIP(value)
 }
 
 func handleSSH(conn net.Conn, hostKeys []ssh.Signer) {
