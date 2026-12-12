@@ -12,7 +12,7 @@ curl telnetmyip.com
 
 The SSH service allows unauthenticated sessions. If your SSH client requires a username, any username is accepted. To select an address family, use `ipv4.telnetmyip.com` or `ipv6.telnetmyip.com`.
 
-The SSH endpoint supports hybrid post-quantum key exchange using `mlkem768x25519-sha256` when the client supports and selects it. Classical key exchanges remain available for older clients. This protects the key exchange; the RSA host key still provides classical authentication. Telnet and HTTP are not encrypted.
+The SSH endpoint supports hybrid post-quantum key exchange using `mlkem768x25519-sha256` when the client supports and selects it. It offers RSA, Ed25519, ECDSA, ML-DSA, and hybrid ML-DSA-44/Ed25519 host keys; the client selects a mutually supported algorithm. Telnet and HTTP are not encrypted.
 
 HTTP responses include `ip`, `family`, `port`, `protocol`, `hostname`, `request`, `version`, and `website` fields. When deployed behind a trusted proxy, the first address in `X-Forwarded-For` is used.
 
@@ -33,7 +33,7 @@ Import `github.com/luisbandalap/checkmyip/client` and `fmt` to use the example.
 
 ## Build and run
 
-Requires Go 1.26 or later.
+Requires Go 1.27 or later.
 
 ```sh
 go build -o checkmyip ./cmd/checkmyip
@@ -50,7 +50,7 @@ Command-line port flags override environment values. Use `-ssh-addr`, `-telnet-a
 
 Set `RESPONSE_WEBSITE_URL` or use `-response-website-url` to configure the `website` field in JSON responses. The flag overrides the environment variable; the default is `https://github.com/luisbandalap/checkmyip`.
 
-The server creates an RSA SSH host key at `id_rsa` and writes daily logs under `logs/` in its working directory. Keep both persistent and writable when running as a service.
+The server stores SSH host keys as `id_*` and writes daily logs under `logs/` in its working directory. It preserves an existing `id_rsa` key and generates missing keys. Keep the keys and logs persistent and writable when running as a service. Clients may need to trust a newly selected host key. ML-DSA host keys require Go's ML-DSA support and are incompatible with the FIPS 140-3 Go Cryptographic Module v1.0.0.
 
 ## Docker
 

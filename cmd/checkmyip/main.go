@@ -2,6 +2,11 @@ package main
 
 import (
 	"bufio"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -72,14 +77,14 @@ func main() {
 	metrics.enabled = *metricsEnabled
 	websiteURL = *responseWebsiteURL
 
-	sshKey, err := loadHostKey("id_rsa")
+	sshKeys, err := loadHostKeys()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "load SSH host key: %v\n", err)
 		os.Exit(1)
 	}
 
 	listeners := []listenerConfig{
-		{address: resolveListenAddress(*sshAddr, *sshPort), name: "ssh", handler: func(conn net.Conn) { handleSSH(conn, sshKey) }},
+		{address: resolveListenAddress(*sshAddr, *sshPort), name: "ssh", handler: func(conn net.Conn) { handleSSH(conn, sshKeys) }},
 		{address: resolveListenAddress(*telnetAddr, *telnetPort), name: "telnet", handler: func(conn net.Conn) { handleTelnet(conn, "telnet") }},
 		{address: resolveListenAddress(*httpAddr, *httpPort), name: "http", handler: handleHTTP},
 	}
@@ -198,12 +203,14 @@ func handleHTTP(conn net.Conn) {
 		len(body)+1, info.RequestID, body)
 }
 
-func handleSSH(conn net.Conn, hostKey ssh.Signer) {
+func handleSSH(conn net.Conn, hostKeys []ssh.Signer) {
 	defer conn.Close()
 	info := requestInfo(conn, "ssh")
 	logRequest(info)
 	config := &ssh.ServerConfig{NoClientAuth: true}
-	config.AddHostKey(hostKey)
+	for _, hostKey := range hostKeys {
+		config.AddHostKey(hostKey)
+	}
 	serverConn, channels, requests, err := ssh.NewServerConn(conn, config)
 	if err != nil {
 		logEvent("SSH client %s (request: %s) disconnected: %v", info.IP, info.RequestID, err)
@@ -232,7 +239,17 @@ func handleSSH(conn net.Conn, hostKey ssh.Signer) {
 				if err := writeSSHResponse(channel, info, pty); err != nil {
 					logEvent("SSH response to %s (request: %s) failed: %v", info.IP, info.RequestID, err)
 				}
-				_ = channel.Close()
+				if err := channel.Close(); err != nil {
+					logEvent("SSH channel to %s (request: %s) failed to close: %v", info.IP, info.RequestID, err)
+					return
+				}
+				if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+					logEvent("SSH connection to %s (request: %s) failed to set deadline: %v", info.IP, info.RequestID, err)
+					return
+				}
+				for nextChannel := range channels {
+					_ = nextChannel.Reject(ssh.Prohibited, "session has ended")
+				}
 				return
 			default:
 				_ = channelRequest.Reply(false, nil)
@@ -352,10 +369,45 @@ func logEvent(format string, args ...any) {
 	_ = file.Close()
 }
 
-func loadHostKey(path string) (ssh.Signer, error) {
+func loadHostKeys() ([]ssh.Signer, error) {
+	specs := []struct {
+		path      string
+		algorithm string
+		generate  func() (crypto.PrivateKey, error)
+	}{
+		{"id_rsa", ssh.KeyAlgoRSA, func() (crypto.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) }},
+		{"id_ed25519", ssh.KeyAlgoED25519, func() (crypto.PrivateKey, error) {
+			_, key, err := ed25519.GenerateKey(rand.Reader)
+			return key, err
+		}},
+		{"id_ecdsa_256", ssh.KeyAlgoECDSA256, func() (crypto.PrivateKey, error) { return ecdsa.GenerateKey(elliptic.P256(), rand.Reader) }},
+		{"id_ecdsa_384", ssh.KeyAlgoECDSA384, func() (crypto.PrivateKey, error) { return ecdsa.GenerateKey(elliptic.P384(), rand.Reader) }},
+		{"id_ecdsa_521", ssh.KeyAlgoECDSA521, func() (crypto.PrivateKey, error) { return ecdsa.GenerateKey(elliptic.P521(), rand.Reader) }},
+		{"id_mldsa44", ssh.KeyAlgoMLDSA44, func() (crypto.PrivateKey, error) { return mldsa.GenerateKey(mldsa.MLDSA44()) }},
+		{"id_mldsa65", ssh.KeyAlgoMLDSA65, func() (crypto.PrivateKey, error) { return mldsa.GenerateKey(mldsa.MLDSA65()) }},
+		{"id_mldsa87", ssh.KeyAlgoMLDSA87, func() (crypto.PrivateKey, error) { return mldsa.GenerateKey(mldsa.MLDSA87()) }},
+		{"id_mldsa44_ed25519", ssh.KeyAlgoMLDSA44Ed25519, func() (crypto.PrivateKey, error) {
+			return ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
+		}},
+	}
+	keys := make([]ssh.Signer, 0, len(specs))
+	for _, spec := range specs {
+		key, err := loadHostKey(spec.path, spec.algorithm, spec.generate)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", spec.path, err)
+		}
+		keys = append(keys, key)
+	}
+	return keys, nil
+}
+
+func loadHostKey(path, algorithm string, generate func() (crypto.PrivateKey, error)) (ssh.Signer, error) {
 	if data, err := os.ReadFile(path); err == nil {
 		key, parseErr := ssh.ParsePrivateKey(data)
 		if parseErr == nil {
+			if key.PublicKey().Type() != algorithm {
+				return nil, fmt.Errorf("host key has type %q, want %q", key.PublicKey().Type(), algorithm)
+			}
 			return key, nil
 		}
 		corruptPath := path + ".corrupt"
@@ -369,14 +421,40 @@ func loadHostKey(path string) (ssh.Signer, error) {
 		return nil, err
 	}
 
-	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	privateKey, err := generate()
 	if err != nil {
 		return nil, err
 	}
-	keyBytes := x509.MarshalPKCS1PrivateKey(privateKey)
-	data := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: keyBytes})
-	if err := os.WriteFile(path, data, 0600); err != nil {
+	signer, err := ssh.NewSignerFromKey(privateKey)
+	if err != nil {
 		return nil, err
 	}
-	return ssh.NewSignerFromKey(privateKey)
+	var block *pem.Block
+	switch key := privateKey.(type) {
+	case *rsa.PrivateKey:
+		block = &pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}
+	case *mldsa.PrivateKey:
+		keyBytes, err := x509.MarshalPKCS8PrivateKey(privateKey)
+		if err != nil {
+			return nil, err
+		}
+		block = &pem.Block{Type: "PRIVATE KEY", Bytes: keyBytes}
+	default:
+		block, err = ssh.MarshalPrivateKey(privateKey, "")
+		if err != nil {
+			return nil, err
+		}
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := pem.Encode(file, block); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	if err := file.Close(); err != nil {
+		return nil, err
+	}
+	return signer, nil
 }

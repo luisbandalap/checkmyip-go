@@ -2,14 +2,20 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"flag"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -20,7 +26,7 @@ import (
 
 func TestSSHKeyExchange(t *testing.T) {
 	t.Chdir(t.TempDir())
-	hostKey, err := loadHostKey("id_rsa")
+	hostKeys, err := loadHostKeys()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,12 +35,23 @@ func TestSSHKeyExchange(t *testing.T) {
 		name         string
 		keyExchanges []string
 		want         string
+		hostKey      string
+		keyIndex     int
 		pty          bool
 	}{
-		{name: "default client", want: ssh.KeyExchangeMLKEM768X25519},
-		{name: "post-quantum only", keyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}, want: ssh.KeyExchangeMLKEM768X25519},
-		{name: "classical fallback", keyExchanges: []string{ssh.KeyExchangeCurve25519}, want: ssh.KeyExchangeCurve25519},
-		{name: "terminal", want: ssh.KeyExchangeMLKEM768X25519, pty: true},
+		{name: "rsa-sha256", want: ssh.KeyExchangeMLKEM768X25519, hostKey: ssh.KeyAlgoRSASHA256},
+		{name: "post-quantum only", keyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}, want: ssh.KeyExchangeMLKEM768X25519, hostKey: ssh.KeyAlgoRSASHA256},
+		{name: "classical fallback", keyExchanges: []string{ssh.KeyExchangeCurve25519}, want: ssh.KeyExchangeCurve25519, hostKey: ssh.KeyAlgoRSASHA256},
+		{name: "terminal", want: ssh.KeyExchangeMLKEM768X25519, hostKey: ssh.KeyAlgoRSASHA256, pty: true},
+		{name: "rsa-sha512", want: ssh.KeyExchangeMLKEM768X25519, hostKey: ssh.KeyAlgoRSASHA512},
+		{name: "ed25519", want: ssh.KeyExchangeMLKEM768X25519, hostKey: ssh.KeyAlgoED25519, keyIndex: 1},
+		{name: "ecdsa-256", want: ssh.KeyExchangeMLKEM768X25519, hostKey: ssh.KeyAlgoECDSA256, keyIndex: 2},
+		{name: "ecdsa-384", want: ssh.KeyExchangeMLKEM768X25519, hostKey: ssh.KeyAlgoECDSA384, keyIndex: 3},
+		{name: "ecdsa-521", want: ssh.KeyExchangeMLKEM768X25519, hostKey: ssh.KeyAlgoECDSA521, keyIndex: 4},
+		{name: "mldsa44", want: ssh.KeyExchangeMLKEM768X25519, hostKey: ssh.KeyAlgoMLDSA44, keyIndex: 5},
+		{name: "mldsa65", want: ssh.KeyExchangeMLKEM768X25519, hostKey: ssh.KeyAlgoMLDSA65, keyIndex: 6},
+		{name: "mldsa87", want: ssh.KeyExchangeMLKEM768X25519, hostKey: ssh.KeyAlgoMLDSA87, keyIndex: 7},
+		{name: "mldsa44-ed25519", want: ssh.KeyExchangeMLKEM768X25519, hostKey: ssh.KeyAlgoMLDSA44Ed25519, keyIndex: 8},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -54,7 +71,7 @@ func TestSSHKeyExchange(t *testing.T) {
 				if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
 					return
 				}
-				handleSSH(conn, hostKey)
+				handleSSH(conn, hostKeys)
 			}()
 			defer func() {
 				_ = listener.Close()
@@ -62,10 +79,11 @@ func TestSSHKeyExchange(t *testing.T) {
 			}()
 
 			client, err := ssh.Dial("tcp", listener.Addr().String(), &ssh.ClientConfig{
-				Config:          ssh.Config{KeyExchanges: test.keyExchanges},
-				User:            "test",
-				HostKeyCallback: ssh.FixedHostKey(hostKey.PublicKey()),
-				Timeout:         10 * time.Second,
+				Config:            ssh.Config{KeyExchanges: test.keyExchanges},
+				User:              "test",
+				HostKeyAlgorithms: []string{test.hostKey},
+				HostKeyCallback:   ssh.FixedHostKey(hostKeys[test.keyIndex].PublicKey()),
+				Timeout:           10 * time.Second,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -77,6 +95,9 @@ func TestSSHKeyExchange(t *testing.T) {
 			}
 			if got := metadata.Algorithms().KeyExchange; got != test.want {
 				t.Errorf("negotiated key exchange = %q, want %q", got, test.want)
+			}
+			if got := metadata.Algorithms().HostKey; got != test.hostKey {
+				t.Errorf("negotiated host key = %q, want %q", got, test.hostKey)
 			}
 			session, err := client.NewSession()
 			if err != nil {
@@ -102,6 +123,9 @@ func TestSSHKeyExchange(t *testing.T) {
 			if err := session.Wait(); err != nil {
 				t.Fatalf("SSH session failed: %v", err)
 			}
+			if _, _, err := client.SendRequest("keepalive@openssh.com", true, nil); err != nil {
+				t.Fatalf("SSH connection closed before client shutdown: %v", err)
+			}
 			text := string(body)
 			if test.pty && (strings.Contains(strings.ReplaceAll(text, "\r\n", ""), "\n") || !strings.Contains(text, "\r\n")) {
 				t.Errorf("terminal output contains incorrect line endings: %q", text)
@@ -117,6 +141,62 @@ func TestSSHKeyExchange(t *testing.T) {
 				t.Errorf("SSH response = %+v", info)
 			}
 		})
+	}
+}
+
+func TestHostKeysPersist(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(rsaKey)})
+	if err := os.WriteFile("id_rsa", legacy, 0600); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := loadHostKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{"id_rsa", "id_ed25519", "id_ecdsa_256", "id_ecdsa_384", "id_ecdsa_521", "id_mldsa44", "id_mldsa65", "id_mldsa87", "id_mldsa44_ed25519"}
+	if len(keys) != len(paths) {
+		t.Fatalf("generated %d keys, want %d", len(keys), len(paths))
+	}
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm()&0077 != 0 {
+			t.Errorf("%s is accessible to other users: %v", path, info.Mode())
+		}
+	}
+	persisted, err := loadHostKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range keys {
+		if !bytes.Equal(keys[i].PublicKey().Marshal(), persisted[i].PublicKey().Marshal()) {
+			t.Errorf("host key %s changed after reload", paths[i])
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "id_rsa"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(data, legacy) {
+		t.Error("existing RSA key was modified")
+	}
+	if err := os.WriteFile("id_ed25519", legacy, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadHostKeys(); err == nil {
+		t.Fatal("accepted an RSA key in the Ed25519 key file")
+	}
+	data, err = os.ReadFile("id_ed25519")
+	if err != nil || !bytes.Equal(data, legacy) {
+		t.Fatalf("wrong-type key was modified: %v", err)
 	}
 }
 
